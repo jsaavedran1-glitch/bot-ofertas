@@ -6,9 +6,24 @@ import unittest
 
 from PIL import Image
 
+from datetime import date
+from unittest import mock
+
 from app.ai import MODEL, ClaudeHelper
 from app.copywriter import facebook_copy
 from app.models import AiCopy, DealObservation, DiscountEvidence, display_name
+
+# Las pruebas de textos usan un día normal: en Black Friday / Cyber Monday el bot agrega el hashtag
+# del evento y cambia el gancho, y eso no debe hacer fallar las pruebas (ni frenar el bot) esos días.
+_ORDINARY_DAY = mock.patch("app.events.today_bogota", return_value=date(2026, 11, 10))
+
+
+def setUpModule():
+    _ORDINARY_DAY.start()
+
+
+def tearDownModule():
+    _ORDINARY_DAY.stop()
 
 
 class _Block:
