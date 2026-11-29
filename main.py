@@ -13,8 +13,8 @@ from zoneinfo import ZoneInfo
 
 from app.config import Settings
 from app.events import CountdownRenderer, active_event, countdown, countdown_caption
-from app.metrics import (ENOUGH_INTERACTIONS, fetch_page_reach, MetricsError, PostStats, daily_report, fetch_page_stats, fetch_views,
-                         has_views, weekly_report)
+from app.metrics import (ENOUGH_INTERACTIONS, fetch_instagram_day, fetch_page_reach, MetricsError, PostStats, daily_report,
+                         fetch_page_stats, fetch_views, has_views, weekly_report)
 from app.content import ContentRenderer, NewsFeeds, content_caption, load_tips, news_post, next_tip
 from app.database import Database
 from app.models import DealObservation, DiscountEvidence, store_name, to_minor, variant_key
@@ -235,6 +235,19 @@ def _stats(rows) -> list[PostStats]:
 ENOUGH_VIEWS = 300  # with views, 7 days below this are still too few to compare hours or stores
 
 
+def instagram_day(settings: Settings, day) -> list[dict] | None:
+    """`day`'s posts on the linked Instagram with likes and comments; None when they can't be read. A bonus for
+    the report: never lets it fail."""
+    try:
+        account = InstagramPublisher.for_page(settings.fb_page_id, settings.fb_page_token, settings.meta_graph_api_version)
+        if account is None:
+            return None
+        return fetch_instagram_day(account.ig_user_id, settings.fb_page_token, settings.meta_graph_api_version, day)
+    except Exception as exc:
+        print(f"Advertencia Instagram (informe): {type(exc).__name__}", file=sys.stderr)
+        return None
+
+
 def build_daily_report(settings: Settings, database: Database, pipeline: OfferPipeline | None, day) -> str:
     """Yesterday's (or `day`'s) report; Claude adds suggestions only once there are enough reactions to compare."""
     start = datetime(day.year, day.month, day.day, tzinfo=ZoneInfo("America/Bogota"))
@@ -249,6 +262,9 @@ def build_daily_report(settings: Settings, database: Database, pipeline: OfferPi
         "page_reach": (fetch_page_reach(settings.fb_page_id, settings.fb_page_token, settings.meta_graph_api_version, day)
                        if settings.fb_page_token else None),
     }
+    if settings.fb_page_token and settings.instagram_kinds:
+        ops["instagram"] = instagram_day(settings, day)
+        ops["instagram_unread"] = ops["instagram"] is None
     names = {src: store_name(src) for src in {p.source for p in posts} | set(ops["new_by_source"])}
     report = daily_report(posts, week, ops, day, names)
     engaged = sum(p.interactions for p in week)

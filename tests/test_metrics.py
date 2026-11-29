@@ -250,6 +250,74 @@ class TokenCheckTests(unittest.TestCase):
         self.assertNotIn("secret-token", text)
 
 
+def ig_media(mid, when, product="REELS", likes=0, comments=0):
+    return {"id": mid, "timestamp": when, "media_product_type": product, "like_count": likes, "comments_count": comments,
+            "permalink": f"https://www.instagram.com/reel/{mid}/"}
+
+
+class InstagramReportTests(unittest.TestCase):
+    def test_reads_only_that_bogota_day_and_stops_paging_before_it(self):
+        from datetime import date
+        from app.metrics import fetch_instagram_day
+        session = FakeSession([
+            {"data": [ig_media("m0", "2026-11-29T05:10:00+0000"),                  # 29/11 00:10 Bogotá: next day
+                      ig_media("m1", "2026-11-29T02:00:00+0000", likes=3, comments=1),  # 28/11 21:00
+                      ig_media("m2", "2026-11-28T15:00:00+0000", "FEED", likes=1)],      # 28/11 10:00, a photo
+             "paging": {"next": "https://graph/next"}},
+            {"data": [ig_media("m3", "2026-11-28T04:59:00+0000")],                  # 27/11 23:59: the day before
+             "paging": {"next": "https://graph/next2"}},
+        ])
+        posts = fetch_instagram_day("1784", "secret-token", "v26.0", date(2026, 11, 28), session)
+        self.assertEqual([(p["id"], p["kind"], p["likes"], p["comments"]) for p in posts],
+                         [("m2", "foto", 1, 0), ("m1", "reel", 3, 1)])            # oldest first
+        self.assertEqual(posts[1]["at"].astimezone(BOGOTA).hour, 21)
+        self.assertEqual(len(session.calls), 2)                                     # never asks for the third page
+        self.assertIn("like_count", session.calls[0][1]["fields"])
+        self.assertIsNone(fetch_instagram_day("1784", "secret-token", "v26.0", date(2026, 11, 28),
+                                              FakeSession([{"error": {"code": 4, "message": "x"}}])))
+
+    def test_daily_report_lists_each_reel_with_likes_and_comments(self):
+        from datetime import date
+        at = lambda h: datetime(2026, 11, 28, h, tzinfo=BOGOTA)
+        ig = [{"id": "m1", "kind": "reel", "at": at(10), "likes": 2, "comments": 1, "url": "https://www.instagram.com/reel/m1/"},
+              {"id": "m2", "kind": "foto", "at": at(11), "likes": 1, "comments": 0, "url": "https://www.instagram.com/p/m2/"},
+              {"id": "m3", "kind": "reel", "at": at(13), "likes": 0, "comments": 0, "url": "https://www.instagram.com/reel/m3/"}]
+        posts = [PostStats("615_1", "oferta", "alkosto", at(9), 1)]
+        report = daily_report(posts, posts, {"planned": 1, "instagram": ig}, date(2026, 11, 28), {})
+        self.assertIn("- Instagram: 2 reels y 1 foto · 3 me gusta · 1 comentario (1,0 me gusta por reel)", report)
+        self.assertIn("## Reels en Instagram", report)
+        self.assertIn("- 10:00 · 2 me gusta · 1 comentario · https://www.instagram.com/reel/m1/", report)
+        self.assertIn("- 13:00 · 0 me gusta · 0 comentarios · https://www.instagram.com/reel/m3/", report)
+        self.assertNotIn("instagram.com/p/m2", report)                              # photos only in the total
+        empty = daily_report(posts, posts, {"planned": 1, "instagram": []}, date(2026, 11, 28), {})
+        self.assertIn("- Instagram: ninguna publicación", empty)
+        unread = daily_report(posts, posts, {"planned": 1, "instagram": None, "instagram_unread": True}, date(2026, 11, 28), {})
+        self.assertIn("- Instagram: Meta no entregó las publicaciones del día", unread)
+        self.assertNotIn("Instagram", daily_report(posts, posts, {"planned": 1}, date(2026, 11, 28), {}))
+
+    def test_build_daily_report_reads_the_linked_account_only_when_cross_posting(self):
+        from datetime import date
+        from types import SimpleNamespace
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        settings = replace(settings_for(temp.name), fb_page_id=PAGE, fb_page_token="")
+        db = Database(settings.database_url)
+        db.initialize()
+        at = datetime(2026, 11, 28, 10, tzinfo=BOGOTA)
+        ig = [{"id": "m1", "kind": "reel", "at": at, "likes": 4, "comments": 0, "url": "https://www.instagram.com/reel/m1/"}]
+        with patch.object(main, "publish_queues", return_value=[]), patch.object(main, "fetch_page_reach", return_value=None), \
+                patch.object(main.InstagramPublisher, "for_page", return_value=SimpleNamespace(ig_user_id="1784")) as linked, \
+                patch.object(main, "fetch_instagram_day", return_value=ig) as read:
+            self.assertNotIn("Instagram", main.build_daily_report(settings, db, None, date(2026, 11, 28)))  # no token
+            settings = replace(settings, fb_page_token="secret-token")
+            self.assertNotIn("Instagram", main.build_daily_report(settings, db, None, date(2026, 11, 28)))  # not copying
+            settings = replace(settings, instagram_kinds=frozenset({"reel"}))
+            report = main.build_daily_report(settings, db, None, date(2026, 11, 28))
+        self.assertIn("- Instagram: 1 reel · 4 me gusta · 0 comentarios", report)
+        linked.assert_called_once()
+        self.assertEqual(read.call_args.args[:2], ("1784", "secret-token"))
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -308,6 +308,68 @@ def fetch_page_reach(page_id: str, token: str, version: str, day, session: reque
     return {"views": found.get("page_media_view"), "people": found.get("page_total_media_view_unique")}
 
 
+IG_FIELDS = "timestamp,media_product_type,like_count,comments_count,permalink"
+
+
+def fetch_instagram_day(ig_user_id: str, token: str, version: str, day, session: requests.Session | None = None,
+                        max_pages: int = 5) -> list[dict] | None:
+    """What the linked Instagram account published on `day` (Bogotá), oldest first, with its likes and comments:
+    [{"id", "kind" ("reel" | "foto"), "at", "likes", "comments", "url"}]. Only needs instagram_basic (plays and
+    reach would need instagram_manage_insights). None when Meta doesn't answer; never the token."""
+    session = session or requests.Session()
+    start = datetime(day.year, day.month, day.day, tzinfo=BOGOTA)
+    end = start + timedelta(days=1)
+    url = f"https://graph.facebook.com/{version}/{ig_user_id}/media"
+    params: dict | None = {"fields": IG_FIELDS, "limit": 50, "access_token": token}
+    found: list[dict] = []
+    for _ in range(max_pages):
+        try:
+            payload = session.get(url, params=params, timeout=(5, 30)).json()
+        except (requests.RequestException, ValueError):
+            return None
+        if not isinstance(payload, dict) or "error" in payload:
+            return None
+        older = False
+        for item in payload.get("data", []):  # newest first
+            try:
+                at = datetime.strptime(str(item.get("timestamp")), "%Y-%m-%dT%H:%M:%S%z")
+            except ValueError:
+                continue
+            if at >= end:
+                continue
+            if at < start:
+                older = True
+                break
+            found.append({"id": item.get("id"), "kind": "reel" if item.get("media_product_type") == "REELS" else "foto",
+                          "at": at, "likes": int(item.get("like_count") or 0),
+                          "comments": int(item.get("comments_count") or 0), "url": item.get("permalink") or ""})
+        url = payload.get("paging", {}).get("next")
+        params = None
+        if older or not url:
+            break
+    return sorted(found, key=lambda p: p["at"])
+
+
+def _instagram_lines(media: list[dict]) -> tuple[str, list[str]]:
+    """The summary line for «Operación» and the section with each reel."""
+    if not media:
+        return "- Instagram: ninguna publicación", []
+    reels = [m for m in media if m["kind"] == "reel"]
+    photos = len(media) - len(reels)
+    likes, comments = sum(m["likes"] for m in media), sum(m["comments"] for m in media)
+    what = " y ".join(part for part in (_n(len(reels), "reel") if reels else "",
+                                        _n(photos, "foto") if photos else "") if part)
+    line = f"- Instagram: {what} · {likes} me gusta · {_n(comments, 'comentario')}"
+    if reels:
+        line += f" ({_fmt(sum(m['likes'] for m in reels) / len(reels))} me gusta por reel)"
+    section = []
+    if reels:
+        section = ["## Reels en Instagram", ""] + [
+            f"- {m['at'].astimezone(BOGOTA):%H:%M} · {m['likes']} me gusta · {_n(m['comments'], 'comentario')} · {m['url']}"
+            for m in reels] + [""]
+    return line, section
+
+
 def daily_report(posts: list[PostStats], week: list[PostStats], ops: dict, day, names: dict[str, str] | None = None) -> str:
     """One day: operation first (planned vs published, failures, new deals, queue), then engagement."""
     names = names or {}
@@ -351,7 +413,14 @@ def daily_report(posts: list[PostStats], week: list[PostStats], ops: dict, day, 
     if reach and reach.get("people") is not None:
         lines.append(f"- Alcance de la página (Meta): {_n(reach['people'], 'persona')} distintas · "
                      f"{_n(reach.get('views') or 0, 'vista')}")
+    instagram_section: list[str] = []
+    if ops.get("instagram") is not None:
+        line, instagram_section = _instagram_lines(ops["instagram"])
+        lines.append(line)
+    elif ops.get("instagram_unread"):
+        lines.append("- Instagram: Meta no entregó las publicaciones del día (se intenta de nuevo mañana)")
     lines.append("")
+    lines += instagram_section
     if posts:
         by_kind, by_store, by_band = _groups(posts, names)
         lines += _table("Por tipo", by_kind) + _table("Por tienda", by_store) + _table("Por franja horaria", by_band)

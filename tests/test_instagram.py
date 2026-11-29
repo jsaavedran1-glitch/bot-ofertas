@@ -68,6 +68,31 @@ class PublishTests(unittest.TestCase):
         with self.assertRaises(InstagramPublishError):
             ig.publish_image("https://scontent.fbcdn.net/x.jpg", "Hola")
 
+    def test_rejection_says_step_message_and_subcode_but_never_the_token(self):
+        class Rejects(FakeGraph):
+            def post(self, url, **kwargs):
+                return Response({"error": {
+                    "message": "(#4) Application request limit reached access_token=SECRET123", "type": "OAuthException",
+                    "code": 4, "error_subcode": 2207051, "error_user_title": "Límite", "fbtrace_id": "Abc"}},
+                    ok=False, status=403)
+        ig = InstagramPublisher("1784", "SECRET123", "v26.0", Rejects())
+        with self.assertRaises(InstagramPublishError) as caught:
+            ig.publish_image("https://scontent.fbcdn.net/x.jpg", "Hola")
+        message = str(caught.exception)
+        for expected in ("al crear la publicación", "HTTP 403", "código 4", "subcódigo 2207051",
+                         "Application request limit reached", "Límite"):
+            self.assertIn(expected, message)
+        self.assertNotIn("SECRET123", message)
+
+    def test_processing_error_says_why(self):
+        class Fails(FakeGraph):
+            def get(self, url, **kwargs):
+                return Response({"status_code": "ERROR", "status": "Error: Media download has failed."})
+        ig = InstagramPublisher("1784", "tok", "v26.0", Fails(), poll_seconds=0)
+        with self.assertRaises(InstagramPublishError) as caught:
+            ig.publish_image("https://scontent.fbcdn.net/x.jpg", "Hola")
+        self.assertIn("Media download has failed", str(caught.exception))
+
     def test_page_without_instagram_gives_none(self):
         class NoAccount(FakeGraph):
             def get(self, url, **kwargs):

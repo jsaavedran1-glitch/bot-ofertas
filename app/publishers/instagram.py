@@ -74,11 +74,14 @@ class InstagramPublisher:
         """Wait until Instagram finishes processing the container, then publish it."""
         waited = 0.0
         while True:
-            status = self._get(creation_id, {"fields": "status_code"}).get("status_code")
+            answer = self._get(creation_id, {"fields": "status_code,status"})
+            status = answer.get("status_code")
             if status in (None, "FINISHED"):
                 break
             if status in ("ERROR", "EXPIRED") or waited >= self.max_wait:
-                raise InstagramPublishError(f"Instagram no terminó de procesar el contenido ({status}).")
+                why = self._clean(answer.get("status"))
+                raise InstagramPublishError(f"Instagram no terminó de procesar el contenido ({status})"
+                                            + (f": {why}" if why else "") + ".")
             time.sleep(self.poll_seconds)
             waited += self.poll_seconds
         media_id = str(self._post(f"{self.ig_user_id}/media_publish", {"creation_id": creation_id}).get("id") or "")
@@ -104,8 +107,31 @@ class InstagramPublisher:
         except ValueError:
             payload = {}
         if not response.ok:
-            error = payload.get("error") if isinstance(payload, dict) else None
-            code = error.get("code") if isinstance(error, dict) else None
-            raise InstagramPublishError(
-                f"Instagram rechazó la solicitud (HTTP {response.status_code}" + (f", código {code}" if code else "") + ").")
+            raise InstagramPublishError(self._rejection(path, response.status_code, payload))
         return payload if isinstance(payload, dict) else {}
+
+    STEPS = {"media": "al crear la publicación", "media_publish": "al publicar"}
+
+    def _rejection(self, path: str, status: int, payload) -> str:
+        """Which step failed and everything Meta said about it (code, subcode, message), so the log is enough to
+        tell a request limit from an image Instagram couldn't download. Never the token."""
+        error = payload.get("error") if isinstance(payload, dict) else None
+        error = error if isinstance(error, dict) else {}
+        step = self.STEPS.get(path.rsplit("/", 1)[-1], "al consultar el estado")
+        details = [f"HTTP {status}"]
+        if error.get("code"):
+            details.append(f"código {error['code']}")
+        if error.get("error_subcode"):
+            details.append(f"subcódigo {error['error_subcode']}")
+        said = " · ".join(dict.fromkeys(
+            self._clean(error.get(k)) for k in ("message", "error_user_title", "error_user_msg") if self._clean(error.get(k))))
+        return f"Instagram rechazó la solicitud {step} ({', '.join(details)})" + (f": {said}" if said else "") + "."
+
+    def _clean(self, text) -> str:
+        """Meta's text, short and without the token (in case it ever echoes it back)."""
+        if not isinstance(text, str):
+            return ""
+        text = re.sub(r"access_token=[^&\s]+", "access_token=***", text)
+        if self.token:
+            text = text.replace(self.token, "***")
+        return " ".join(text.split())[:200]

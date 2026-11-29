@@ -108,8 +108,9 @@ Secretos mínimos para Actions:
 
 ## GitHub Actions
 
-El workflow ejecuta pruebas antes del bot, impide solapamientos y exige
-PostgreSQL. La programación está pausada hasta que se habilite explícitamente.
+El workflow del bot impide solapamientos y exige PostgreSQL. Las pruebas
+corren aparte (`pruebas.yml`) en cada cambio que se sube al repo, para que una
+prueba que falla no deje al bot sin publicar. La programación está pausada hasta que se habilite explícitamente.
 La variable de repositorio `POST_MODE` debe permanecer en `review`; cambiarla a
 `automatic` activa publicaciones en los ciclos programados.
 
